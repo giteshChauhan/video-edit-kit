@@ -1,0 +1,10 @@
+# Python environment and caches (recreated by setup.sh)
+.venv/
+__pycache__/
+*.pyc
+
+# RNNoise model (downloaded by setup.sh)
+models/
+
+# Personal vocabulary; overrides vocab.json when present
+vocab.local.json
