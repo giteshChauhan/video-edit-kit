@@ -1,0 +1,29 @@
+{
+ "prompt": "Cognifix Labs builds ExampleApp. Terms you might hear: agentic AI, RAG, Kubernetes, PostgreSQL, OAuth, SLA.",
+ "fixes": [
+  [
+   "(?i)\\bCognifix\\s*labs\\b",
+   "Cognifix Labs"
+  ],
+  [
+   "(?i)\\bexample\\s+app\\b",
+   "ExampleApp"
+  ],
+  [
+   "(?i)\\b(agentic|a gentic) a\\.?i\\.?\\b",
+   "agentic AI"
+  ],
+  [
+   "(?i)\\brag\\b",
+   "RAG"
+  ],
+  [
+   "(?i)\\bsoftwares\\b",
+   "software"
+  ],
+  [
+   "(\\w) -(\\w)",
+   "\\1-\\2"
+  ]
+ ]
+}
