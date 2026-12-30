@@ -52,9 +52,28 @@ It is safe to re-run.
 Use this after hand-editing `captions.srt`. It reuses the cut plan and transcript, so it skips transcription.
 The generated `render.sh` in the work folder runs the same command.
 
+### `cuts`: join clips from silent recordings
+
+```bash
+.venv/bin/python edit_video.py cuts PLAN.json
+```
+
+For screen recordings or filmed screens with no speech, where `auto` has nothing to transcribe. You list the
+stretches to keep; the kit joins them into one vertical video (1080×1920, 30 fps unless the plan says otherwise).
+
+```json
+{"out": "final.mp4", "audio": "sounds.wav",
+ "clips": [{"src": "raw.mp4", "from": 12.0, "seconds": 2.5, "over": ["title.png"]},
+           {"src": "raw.mp4", "from": 40.0, "seconds": 3.0, "vf": "crop=1080:1920:0:0"}]}
+```
+
+Source frames that share one output frame (60 fps footage made into 30 fps) are blended, mostly the newest with
+a trace of the others, instead of dropped. That hides some of the stutter you get when a camera films a screen. `cuts()` in `edit_video.py` lists every setting.
+Nothing is cleaned, captioned or loudness-levelled: the only sound is the `audio` file you give it.
+
 ## Output
 
-Files are written next to the source video:
+`auto` and `render` write next to the source video:
 
 | File | Description |
 |---|---|

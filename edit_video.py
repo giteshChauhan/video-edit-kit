@@ -3,6 +3,7 @@
 
     edit_video.py auto   INPUT.mp4 [--speed 1.4] [--min-pause 0.35] [--keep-pause 0.15] ...
     edit_video.py render WORKDIR   # re-render after editing WORKDIR/captions.srt
+    edit_video.py cuts PLAN.json   # no speech: join the clips listed in the plan (see cuts() below)
 
 `auto` runs these steps in order:
   1. Clean audio   high-pass filter + RNNoise (ffmpeg `arnndn`)  -> audio_clean.wav
@@ -17,7 +18,7 @@ next to the input. The original file is never modified.
 
 To fix caption wording, edit captions.srt (change the text, keep the timestamps) and run `render`.
 """
-import argparse, json, re, subprocess, sys, wave
+import argparse, json, re, shutil, subprocess, sys, wave
 from pathlib import Path
 
 import numpy as np
@@ -314,6 +315,87 @@ def render(work, cfg):
     return out_mp4
 
 
+# ── cuts: footage with nobody talking ───────────────────────────────────────
+def probe_colour(path):
+    """The colour tags a video carries, under the names the `setparams` filter uses for them."""
+    names = {"color_range": "range", "color_space": "colorspace", "color_primaries": "color_primaries",
+             "color_transfer": "color_trc"}
+    out = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=" + ",".join(names),
+               "-of", "json", path], capture=True).stdout
+    stream = json.loads(out)["streams"][0]
+    return {names[k]: v for k, v in stream.items() if k in names and v not in ("unknown", "reserved")}
+
+
+def cuts(plan_file):
+    """Join the stretches of video listed in a JSON plan. Nothing is transcribed, so silent recordings work.
+
+    {"out": "final.mp4", "size": [1080, 1920], "fps": 30, "crf": 18, "audio": "mix.wav",
+     "clips": [{"src": "raw.mp4", "from": 12.0, "seconds": 2.5, "take": 1.5, "speed": 1,
+                "vf": "crop=...", "over": ["title.png"]}]}
+
+    Paths are relative to the plan's folder. Without "seconds" the whole source is used. "take" uses less
+    footage than "seconds" and holds the last picture. "vf" is applied before fitting into "size"; give one
+    for HDR footage, with the tone mapping in it. "over" pictures are laid on top, full frame.
+    """
+    plan_file = Path(plan_file).resolve()
+    plan = json.loads(plan_file.read_text())
+    base = plan_file.parent
+    W, H = plan.get("size", [1080, 1920])
+    fps, crf = plan.get("fps", 30), plan.get("crf", 18)
+    out = base / plan.get("out", f"{plan_file.stem}.mp4")
+    work = base / f"{out.stem}_parts"
+    work.mkdir(exist_ok=True)
+
+    parts = []
+    for i, c in enumerate(plan["clips"]):
+        src = base / c["src"]
+        start, speed = c.get("from", 0), c.get("speed", 1)
+        seconds = c.get("seconds") or (probe_duration(src) - start) / speed
+        mix = max(1, round(probe_fps(src) * speed / fps))     # source frames that share one output frame
+        chain = ["setpts=(PTS-STARTPTS)/" + str(speed), f"fps={fps * mix}"]
+        colour = probe_colour(src)
+        if mix > 1:     # mostly the newest frame with a trace of the rest: evens out the stutter of a filmed
+            weights = " ".join(["1"] * (mix - 1) + ["3"])      # screen better than dropping, with little ghosting
+            chain += [f"tmix=frames={mix}:weights='{weights}'", f"framestep={mix}"]
+            if colour:  # tmix drops the colour tags, and without them zscale cannot convert HDR footage
+                chain.append("setparams=" + ":".join(f"{k}={v}" for k, v in colour.items()))
+        vf, matrix = c.get("vf"), ""
+        if vf:
+            chain.append(vf)
+        else:
+            matrix = f":in_color_matrix={'bt601' if colour.get('colorspace') in ('bt470bg', 'smpte170m') else 'bt709'}"
+        chain += [f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos{matrix}", "format=gbrp",
+                  f"pad={W}:{H}:-1:-1", "tpad=stop=-1:stop_mode=clone"]
+
+        inputs = ["-ss", start, "-t", c.get("take", seconds + 0.2) * speed, "-i", src]
+        graph, last = f"[0:v]{','.join(chain)}[v0]", "v0"
+        for n, picture in enumerate(c.get("over", []), 1):
+            inputs += ["-loop", "1", "-framerate", fps, "-i", base / picture]
+            graph += f";[{last}][{n}:v]overlay=format=gbrp[v{n}]"
+            last = f"v{n}"
+        graph += f";[{last}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[out]"
+
+        part = work / f"{i:03d}.mp4"
+        run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[out]", "-an",
+             "-frames:v", round(seconds * fps), "-c:v", "libx264", "-preset", "slow", "-crf", crf,
+             "-profile:v", "high", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+             part])
+        parts.append(part)
+
+    listing = work / "parts.txt"
+    listing.write_text("".join(f"file '{p}'\n" for p in parts))
+    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listing]
+    if plan.get("audio"):
+        cmd += ["-i", base / plan["audio"], "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-b:a", "192k",
+                "-ar", "48000", "-shortest"]
+    partial = out.with_name(out.stem + ".part.mp4")
+    run(cmd + ["-c:v", "copy", "-movflags", "+faststart", partial])
+    partial.replace(out)
+    shutil.rmtree(work)
+    print(f"\nDone: {out}  ({probe_duration(out):.1f}s, {out.stat().st_size / 1e6:.1f} MB)")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -331,7 +413,13 @@ def main():
     a.add_argument("--retranscribe", action="store_true", help="ignore the cached words.json and transcribe again")
     r = sub.add_parser("render", help="re-render from an existing work folder, e.g. after editing captions.srt")
     r.add_argument("workdir", help="the <name>_edit folder created by `auto`")
+    c = sub.add_parser("cuts", help="join the clips listed in a JSON plan (footage without speech)")
+    c.add_argument("plan", help="path to the plan file")
     args = ap.parse_args()
+
+    if args.cmd == "cuts":
+        cuts(args.plan)
+        return
 
     if args.cmd == "render":
         work = Path(args.workdir).resolve()
